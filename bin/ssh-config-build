@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd -- "$HERE/.." && pwd)
+
+# shellcheck source=../lib/sshconf.sh
+. "$ROOT/lib/sshconf.sh"
+
+usage() {
+  cat <<'USAGE'
+usage: ssh-config-build [options]
+
+  --order FILE      include order (default: conf/include.order)
+  --fragments DIR   fragment directory (default: conf/fragments)
+  --out FILE        output path (default: build/config)
+  --dry-run         print the merged config, write nothing
+  --check           validate fragments and exit
+  -h, --help        this text
+USAGE
+}
+
+ORDER="$ROOT/conf/include.order"
+FRAGMENTS="$ROOT/conf/fragments"
+OUT="$ROOT/build/config"
+MODE=write
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --order) ORDER=${2:?--order needs a value}; shift 2 ;;
+    --fragments) FRAGMENTS=${2:?--fragments needs a value}; shift 2 ;;
+    --out) OUT=${2:?--out needs a value}; shift 2 ;;
+    --dry-run) MODE=dry; shift ;;
+    --check) MODE=check; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) printf 'unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+[ -r "$ORDER" ] || { printf 'order file not readable: %s\n' "$ORDER" >&2; exit 2; }
+[ -d "$FRAGMENTS" ] || { printf 'fragment dir missing: %s\n' "$FRAGMENTS" >&2; exit 2; }
+
+mapfile -t NAMES < <(read_order "$ORDER")
+if [ "${#NAMES[@]}" -eq 0 ]; then
+  printf 'order file lists no fragments: %s\n' "$ORDER" >&2
+  exit 2
+fi
+
+PROBLEMS=0
+for name in "${NAMES[@]}"; do
+  path="$FRAGMENTS/$name"
+  if [ ! -r "$path" ]; then
+    printf 'missing fragment: %s\n' "$name" >&2
+    PROBLEMS=$((PROBLEMS + 1))
+    continue
+  fi
+  if ! validate_fragment "$path"; then
+    PROBLEMS=$((PROBLEMS + 1))
+  fi
+done
+
+if [ "$PROBLEMS" -gt 0 ]; then
+  printf '%d fragment problem(s)\n' "$PROBLEMS" >&2
+  exit 2
+fi
+
+if [ "$MODE" = check ]; then
+  printf 'ok: %d fragment(s) valid\n' "${#NAMES[@]}"
+  exit 0
+fi
+
+MERGED=$(compose_config "$FRAGMENTS" "${NAMES[@]}")
+
+if [ "$MODE" = dry ]; then
+  printf '%s\n' "$MERGED"
+  exit 0
+fi
+
+write_atomic "$OUT" "$MERGED"
+printf 'wrote %s\n' "$OUT"
